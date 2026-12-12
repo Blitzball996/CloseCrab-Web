@@ -8,6 +8,10 @@ const {once}=require('node:events');
  server.on('connection',socket=>{upstream=socket;socket.on('message',raw=>{
   const event=JSON.parse(raw);
   if(event.type==='auth'){assert.equal(event.token,'test-secret');socket.send(JSON.stringify({type:'connected',ready:true,oldest:1}));}
+  if(event.type==='addition'){
+   assert.equal(event.turnId,'one');assert.equal(event.mode,'steer');
+   socket.send(JSON.stringify({type:'addition_accepted',requestId:event.requestId}));
+  }
   if(event.type==='prepare_input')socket.send(JSON.stringify({type:'input_prepared',requestId:event.requestId}));
  });});
  const shared=new Desktop({id:'test',port:server.address().port,token:'test-secret',workingDir:'.',wake:async()=>{wakes++;}});
@@ -15,6 +19,8 @@ const {once}=require('node:events');
   await once(shared,'state');
   await shared.submit('from phone');assert.equal(wakes,1);
   await assert.rejects(shared.submit('duplicate'),/not ready/);
+  await shared.addition({turnId:'one',mode:'steer',content:'also verify mobile'});
+  assert.equal(wakes,1);assert.equal(shared.ready,false);
   const data=once(shared,'data');upstream.send(JSON.stringify({type:'user',seq:1,content:'from desktop'}));
   assert((await data)[0].includes('from desktop'));
   const ready=once(shared,'event');upstream.send(JSON.stringify({type:'ready',seq:2,model:'test'}));await ready;
