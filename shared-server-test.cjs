@@ -25,6 +25,13 @@ const {WebSocket,WebSocketServer}=require('ws');
  createInterface({input:child.stdout}).on('line',line=>{
   let event;try{event=JSON.parse(line);}catch{return;}
   if(event.studioWake==='wake-secret'){
+   if(event.operation.startsWith('studio.')&&event.operation!=='studio.action'){
+    child.stdin.write(JSON.stringify({requestId:event.requestId,ok:true,data:{schemaVersion:1,company:{name:'Fixture Co'},agents:[{id:'a1',name:'Engineer',status:'idle'}],profiles:[{id:'p1',name:'Safe profile',provider:'codex-api',model:'fixture'}]}})+'\n');return;
+   }
+   if(event.operation==='studio.action'){
+    assert.equal(event.payload?.action,'pause');
+    child.stdin.write(JSON.stringify({requestId:event.requestId,ok:true,data:{accepted:true}})+'\n');return;
+   }
    if(event.operation==='list'||event.operation==='create'){
     if(event.operation==='create')created=true;
     const sessions=[{id:'shared-test',title:'First',workingDirectory:__dirname,port:upstream.address().port,token:'core-secret'}];
@@ -66,6 +73,19 @@ const {WebSocket,WebSocketServer}=require('ws');
   const updated=await (await fetch(base+'/api/sessions',{headers})).json();
   assert.equal(updated.length,2);assert(!JSON.stringify(updated).includes('core-secret'));
   assert(updated.every(s=>s.port===undefined&&s.token===undefined));
+  const studio=await (await fetch(base+'/api/studio/snapshot',{headers})).json();
+  assert.equal(studio.schemaVersion,1);assert.equal(studio.data.company.name,'Fixture Co');
+  assert.equal((await fetch(base+'/api/studio/snapshot')).status,401);
+  for(const tab of ['company','monitor','history','large-task','connections']){
+   const response=await fetch(base+'/api/studio/'+tab,{headers});
+   assert.equal(response.status,200,tab);
+   const body=await response.json();assert.equal(body.schemaVersion,1,tab);assert(body.data&&typeof body.data==='object',tab);
+  }
+  const oversized=await fetch(base+'/api/studio/company',{headers:{...headers,'Content-Type':'application/json'},method:'POST',body:JSON.stringify({path:'x'.repeat(130*1024)})});
+  assert([400,413].includes(oversized.status));
+  const studioAction=await (await fetch(base+'/api/studio/action',{headers:{...headers,'Content-Type':'application/json'},method:'POST',body:JSON.stringify({action:'pause',id:'queue-1'})})).json();
+  assert.equal(studioAction.data.accepted,true);
+  assert.equal((await fetch(base+'/api/studio/action',{headers:{...headers,'Content-Type':'application/json'},method:'POST',body:JSON.stringify({action:'delete-all'})})).status,400);
   if(process.argv.includes('--ui')){
    const {chromium}=require('../CloseCrab-Desktop/node_modules/@playwright/test');
    const browser=await chromium.launch({channel:'msedge',headless:true});
@@ -74,14 +94,22 @@ const {WebSocket,WebSocketServer}=require('ws');
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(base+'/?token=phone-secret');
     await page.locator('.message.assistant').filter({hasText:'shared answer'}).waitFor();
+    await page.locator('#studio-button').click();
+    await page.locator('#studio-content .studio-card').first().waitFor();
+    assert.equal(await page.locator('[data-studio-tab="snapshot"]').getAttribute('aria-selected'),'true');
+    await page.locator('[data-studio-tab="connections"]').click();
+    await page.locator('#studio-content .studio-card h3').filter({hasText:'Safe profile'}).waitFor();
+    await page.locator('#close-studio').click();
     await page.locator('.brand-image').evaluate(img=>img.decode());
     await page.locator('#draft').fill('keep this draft');
-    await page.evaluate(()=>{window.SpeechRecognition=class{start(){window.testVoice=this;this.onstart?.();}stop(){this.onend?.();}};});
+    await page.evaluate(()=>{window.SpeechRecognition=class{start(){window.testVoice=this;this.onstart?.();}stop(){this.onend?.();}};Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>({getTracks:()=>[]})}});});
     await page.locator('#voice').click();
+    await page.waitForFunction(()=>document.querySelector('#voice')?.getAttribute('aria-pressed')==='true');
     assert.equal(await page.locator('#voice').getAttribute('aria-pressed'),'true');
     await page.evaluate(()=>window.testVoice.onresult({resultIndex:0,results:[{isFinal:true,0:{transcript:'voice text'}}]}));
     assert.equal(await page.locator('#draft').inputValue(),'keep this draft voice text');
     await page.locator('#voice').click();
+    await page.waitForFunction(()=>document.querySelector('#voice')?.getAttribute('aria-pressed')==='false');
     assert.equal(await page.locator('#voice').getAttribute('aria-pressed'),'false');
     await page.locator('#draft').fill('keep this draft');
     await page.locator('#sessions-button').click();
@@ -98,7 +126,7 @@ const {WebSocket,WebSocketServer}=require('ws');
      await page.screenshot({path:'../CloseCrab-Desktop/artifacts/mobile-'+theme+'.png'});
     }
     await page.locator('#language').selectOption('en');
-    assert.equal(await page.locator('#draft').getAttribute('placeholder'),'Message CloseCrab…');
+    assert.equal(await page.locator('#draft').getAttribute('placeholder'),'Message BlitzCode…');
     await page.setViewportSize({width:320,height:568});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     const composer=await page.locator('#composer').boundingBox();
